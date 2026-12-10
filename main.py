@@ -246,9 +246,99 @@ def analyze_tcp_retransmissions(capture_path):
 
 
 
+# ==========================================
+# 6. TCP HANDSHAKE ANALYSIS
+# ==========================================
+
+def analyze_tcp_handshakes(capture_path):
+    """Analyze TCP SYN and SYN-ACK packets."""
+
+    capture_path = Path(capture_path)
+
+    if not capture_path.is_file():
+        raise FileNotFoundError(
+            f"Capture file not found: {capture_path}"
+        )
+
+    command = [
+        TSHARK_PATH,
+        "-r", str(capture_path),
+
+        # Select TCP packets with the SYN flag
+        "-Y", "tcp.flags.syn == 1",
+
+        # Extract structured information
+        "-T", "fields",
+        "-E", "header=y",
+        "-E", "separator=,",
+        "-E", "quote=d",
+
+        "-e", "frame.number",
+        "-e", "ip.src",
+        "-e", "ip.dst",
+        "-e", "ipv6.src",
+        "-e", "ipv6.dst",
+        "-e", "tcp.srcport",
+        "-e", "tcp.dstport",
+        "-e", "tcp.stream",
+        "-e", "tcp.flags.syn",
+        "-e", "tcp.flags.ack"
+    ]
+
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True
+    )
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"TShark handshake analysis error: {result.stderr}"
+        )
+
+    syn_packets = list(
+        csv.DictReader(io.StringIO(result.stdout))
+    )
+
+    # Identify connection requests (SYN without ACK)
+    syn_requests = [
+        packet for packet in syn_packets
+        if packet.get("tcp.flags.ack") in ("0", "False", "")
+    ]
+
+    # Identify server responses (SYN and ACK)
+    syn_ack_packets = [
+        packet for packet in syn_packets
+        if packet.get("tcp.flags.ack") in ("1", "True")
+    ]
+
+    print("\nTCP Handshake Analysis")
+    print("----------------------")
+
+    print(f"SYN requests: {len(syn_requests)}")
+    print(f"SYN-ACK responses: {len(syn_ack_packets)}")
+
+    print("\nSYN Request Details:")
+
+    for packet in syn_requests:
+        print(packet)
+
+    print("\nSYN-ACK Response Details:")
+
+    for packet in syn_ack_packets:
+        print(packet)
+
+    return {
+        "syn_requests": len(syn_requests),
+        "syn_ack_responses": len(syn_ack_packets),
+        "syn_packets": syn_packets
+    }
+
+
+
 
 # ==========================================
-# 6. MAIN APPLICATION
+# 7. MAIN APPLICATION
 # ==========================================
 
 if __name__ == "__main__":
@@ -279,6 +369,9 @@ if __name__ == "__main__":
         tcp_capture_file = "data/captures/tcp-ecn-sample.pcap"
 
         tcp_summary = analyze_tcp_retransmissions(
+            tcp_capture_file
+        )
+        handshake_summary = analyze_tcp_handshakes(
             tcp_capture_file
         )
 
