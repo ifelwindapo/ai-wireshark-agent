@@ -336,9 +336,92 @@ def analyze_tcp_handshakes(capture_path):
 
 
 
+# ==========================================
+# 7. CONVERSATION ANALYSIS
+# ==========================================
+
+def summarize_conversations(capture_path):
+    capture_path = Path(capture_path)
+
+    if not capture_path.is_file():
+        raise FileNotFoundError(f"Capture file not found: {capture_path}")
+
+    command = [
+        TSHARK_PATH, "-r", str(capture_path),
+        "-Y", "tcp or udp",
+        "-T", "fields",
+        "-E", "header=y",
+        "-E", "separator=,",
+        "-E", "quote=d",
+        "-e", "ip.src",
+        "-e", "ipv6.src",
+        "-e", "ip.dst",
+        "-e", "ipv6.dst",
+        "-e", "tcp.srcport",
+        "-e", "udp.srcport",
+        "-e", "tcp.dstport",
+        "-e", "udp.dstport",
+        "-e", "frame.protocols",
+        "-e", "frame.len"
+    ]
+
+    result = subprocess.run(command, capture_output=True, text=True)
+
+    if result.returncode != 0:
+        raise RuntimeError(f"TShark conversation analysis error: {result.stderr}")
+
+    packets = list(csv.DictReader(io.StringIO(result.stdout)))
+
+    conversations = {}
+
+    for packet in packets:
+        src_ip = packet.get("ip.src") or packet.get("ipv6.src")
+        dst_ip = packet.get("ip.dst") or packet.get("ipv6.dst")
+
+        src_port = packet.get("tcp.srcport") or packet.get("udp.srcport")
+        dst_port = packet.get("tcp.dstport") or packet.get("udp.dstport")
+
+        if not src_ip or not dst_ip:
+            continue
+
+        protocol = "TCP" if packet.get("tcp.srcport") or packet.get("tcp.dstport") else "UDP"
+
+        src_endpoint = f"{src_ip}:{src_port or 'N/A'}"
+        dst_endpoint = f"{dst_ip}:{dst_port or 'N/A'}"
+
+        endpoints = tuple(sorted([src_endpoint, dst_endpoint]))
+
+        conversation_key = (protocol, endpoints)
+
+        if conversation_key not in conversations:
+            conversations[conversation_key] = {
+                "protocol": protocol,
+                "endpoints": endpoints,
+                "packets": 0,
+                "bytes": 0
+            }
+
+        conversations[conversation_key]["packets"] += 1
+        conversations[conversation_key]["bytes"] += int(packet["frame.len"])
+
+    print(f"\nAnalyzing conversations in: {capture_path}")
+    print("\nNetwork Conversation Summary")
+    print("-----------------------------")
+
+    for conversation in conversations.values():
+        print(f"\nProtocol: {conversation['protocol']}")
+        print(f"Endpoints: {conversation['endpoints'][0]} <-> {conversation['endpoints'][1]}")
+        print(f"Packets exchanged: {conversation['packets']}")
+        print(f"Total bytes: {conversation['bytes']}")
+
+    print(f"\nTotal conversations: {len(conversations)}")
+
+    return conversations
+
+
 
 # ==========================================
-# 7. MAIN APPLICATION
+# 8. MAIN APPLICATION
 # ==========================================
 
 if __name__ == "__main__":
@@ -375,7 +458,12 @@ if __name__ == "__main__":
             tcp_capture_file
         )
 
+        conversation_summary = summarize_conversations(tcp_capture_file)
+
+        dns_conversation_summary = summarize_conversations(capture_file)
+
     except (FileNotFoundError, RuntimeError,
             subprocess.CalledProcessError) as error:
 
         print(f"\nApplication error: {error}")
+
