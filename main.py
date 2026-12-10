@@ -2,14 +2,24 @@
 import subprocess
 import csv
 import io
-from pathlib import Path
 
-# Location of TShark
+from pathlib import Path
+from collections import Counter
+
+
+# ==========================================
+# CONFIGURATION
+# ==========================================
+
 TSHARK_PATH = r"C:\Program Files\Wireshark\tshark.exe"
 
 
+# ==========================================
+# 1. TSHARK CONNECTION
+# ==========================================
+
 def check_tshark():
-    """Check communication with TShark."""
+    """Check whether Python can communicate with TShark."""
 
     result = subprocess.run(
         [TSHARK_PATH, "-v"],
@@ -21,6 +31,10 @@ def check_tshark():
     print("Connected to:", result.stdout.splitlines()[0])
 
 
+# ==========================================
+# 2. NETWORK INTERFACE DISCOVERY
+# ==========================================
+
 def list_network_interfaces():
     """Retrieve available network interfaces."""
 
@@ -31,8 +45,19 @@ def list_network_interfaces():
         check=True
     )
 
-    return result.stdout.strip().splitlines()
+    interfaces = result.stdout.strip().splitlines()
 
+    print("\nAvailable Network Interfaces:")
+
+    for interface in interfaces:
+        print(interface)
+
+    return interfaces
+
+
+# ==========================================
+# 3. PACKET CAPTURE EXTRACTION
+# ==========================================
 
 def read_packet_capture(capture_path, limit=10):
     """Extract structured packet information from a capture."""
@@ -52,6 +77,8 @@ def read_packet_capture(capture_path, limit=10):
         "-E", "header=y",
         "-E", "separator=,",
         "-E", "quote=d",
+
+        # Packet information
         "-e", "frame.number",
         "-e", "frame.time",
         "-e", "ip.src",
@@ -59,7 +86,14 @@ def read_packet_capture(capture_path, limit=10):
         "-e", "ip.dst",
         "-e", "ipv6.dst",
         "-e", "frame.protocols",
-        "-e", "frame.len"
+        "-e", "frame.len",
+
+        # DNS information
+        "-e", "dns.qry.name",
+        "-e", "dns.qry.type",
+        "-e", "dns.flags.response",
+        "-e", "udp.srcport",
+        "-e", "udp.dstport"
     ]
 
     result = subprocess.run(
@@ -69,22 +103,93 @@ def read_packet_capture(capture_path, limit=10):
     )
 
     if result.returncode != 0:
-        raise RuntimeError(result.stderr)
+        raise RuntimeError(
+            f"TShark error: {result.stderr}"
+        )
 
-    packets = list(csv.DictReader(io.StringIO(result.stdout)))
+    packets = list(
+        csv.DictReader(io.StringIO(result.stdout))
+    )
 
     return packets
 
 
+# ==========================================
+# 4. DNS TRAFFIC ANALYSIS
+# ==========================================
+
+def summarize_dns_activity(packets):
+    """Summarize DNS queries, responses, and domains."""
+
+    dns_packets = [
+        packet for packet in packets
+        if packet.get("dns.flags.response") in ("0", "1")
+    ]
+
+    # Count DNS queries
+    queries = sum(
+        packet["dns.flags.response"] == "0"
+        for packet in dns_packets
+    )
+
+    # Count DNS responses
+    responses = sum(
+        packet["dns.flags.response"] == "1"
+        for packet in dns_packets
+    )
+
+    # Count requested domain names
+    domains = Counter(
+        packet["dns.qry.name"]
+        for packet in dns_packets
+        if packet.get("dns.flags.response") == "0"
+        and packet.get("dns.qry.name")
+    )
+
+    print("\nDNS Activity Summary")
+    print("--------------------")
+
+    print(f"DNS packets: {len(dns_packets)}")
+    print(f"DNS queries: {queries}")
+    print(f"DNS responses: {responses}")
+
+    print("\nMost frequent queried domains:")
+
+    for domain, count in domains.most_common(10):
+        print(f"{domain}: {count}")
+
+    return {
+        "dns_packets": len(dns_packets),
+        "queries": queries,
+        "responses": responses,
+        "domains": dict(domains)
+    }
+
+
+# ==========================================
+# 5. MAIN APPLICATION
+# ==========================================
+
 if __name__ == "__main__":
 
-    check_tshark()
+    try:
+        # Verify TShark connection
+        check_tshark()
 
-    capture_file = "data/captures/dns.cap"
+        # Select packet capture
+        capture_file = "data/captures/dns.cap"
 
-    packets = read_packet_capture(capture_file)
+        # Extract packet information
+        packets = read_packet_capture(capture_file)
 
-    print(f"\nPackets extracted: {len(packets)}")
+        print(f"\nPackets extracted: {len(packets)}")
 
-    for packet in packets:
-        print(packet)
+        # Display extracted packets
+        for packet in packets:
+            print(packet)
+
+        # Analyze DNS activity
+        dns_summary = summarize_dns_activity(packets)
+
+    except (FileNotFoundError, RuntimeError, subprocess.CalledProcessError) as error:
+        print(f"\nApplication error: {error}")
