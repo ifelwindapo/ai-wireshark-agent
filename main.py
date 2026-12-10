@@ -118,31 +118,34 @@ def read_packet_capture(capture_path, limit=10):
 # 4. DNS TRAFFIC ANALYSIS
 # ==========================================
 
+
 def summarize_dns_activity(packets):
     """Summarize DNS queries, responses, and domains."""
 
+    # Identify DNS packets using TShark's Boolean values
     dns_packets = [
         packet for packet in packets
-        if packet.get("dns.flags.response") in ("0", "1")
+        if packet.get("dns.flags.response", "").lower()
+        in ("true", "false")
     ]
 
     # Count DNS queries
     queries = sum(
-        packet["dns.flags.response"] == "0"
+        packet["dns.flags.response"].lower() == "false"
         for packet in dns_packets
     )
 
     # Count DNS responses
     responses = sum(
-        packet["dns.flags.response"] == "1"
+        packet["dns.flags.response"].lower() == "true"
         for packet in dns_packets
     )
 
-    # Count requested domain names
+    # Count domain names in DNS queries only
     domains = Counter(
         packet["dns.qry.name"]
         for packet in dns_packets
-        if packet.get("dns.flags.response") == "0"
+        if packet.get("dns.flags.response", "").lower() == "false"
         and packet.get("dns.qry.name")
     )
 
@@ -164,6 +167,7 @@ def summarize_dns_activity(packets):
         "responses": responses,
         "domains": dict(domains)
     }
+
 
 
 # ==========================================
