@@ -1,31 +1,44 @@
 
 import subprocess
 
-# Location of the TShark executable
+# Location of TShark
 TSHARK_PATH = r"C:\Program Files\Wireshark\tshark.exe"
 
 
 def check_tshark():
     """Check whether Python can communicate with TShark."""
 
-    try:
-        result = subprocess.run(
-            [TSHARK_PATH, "-v"],
-            capture_output=True,
-            text=True,
-            check=True
-        )
+    result = subprocess.run(
+        [TSHARK_PATH, "-v"],
+        capture_output=True,
+        text=True
+    )
 
-        print("Successfully connected to TShark!")
-        print(result.stdout.splitlines()[0])
+    print("Connected to:", result.stdout.splitlines()[0])
 
-    except FileNotFoundError:
-        print("TShark executable could not be found.")
 
-    except subprocess.CalledProcessError as error:
-        print("TShark returned an error:")
-        print(error.stderr)
+def list_network_interfaces():
+    """Retrieve available network interfaces from TShark."""
+
+    result = subprocess.run(
+        [TSHARK_PATH, "-D"],
+        capture_output=True,
+        text=True
+    )
+
+    if result.returncode != 0:
+        print("Error retrieving network interfaces.")
+        print(result.stderr)
+        return
+
+    interfaces = result.stdout.strip().splitlines()
+
+    print("\nAvailable Network Interfaces:")
+
+    for interface in interfaces:
+        print(interface)
 
 
 if __name__ == "__main__":
     check_tshark()
+    list_network_interfaces()
