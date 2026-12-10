@@ -225,6 +225,7 @@ def analyze_tcp_retransmissions(capture_path):
         csv.DictReader(io.StringIO(result.stdout))
     )
 
+    print(f"\nAnalyzing capture: {capture_path}")
     print("\nTCP Retransmission Analysis")
     print("---------------------------")
     print(f"Retransmissions detected: {len(retransmissions)}")
@@ -245,8 +246,9 @@ def analyze_tcp_retransmissions(capture_path):
 
 
 
+
 # ==========================================
-# 5. MAIN APPLICATION
+# 6. MAIN APPLICATION
 # ==========================================
 
 if __name__ == "__main__":
@@ -255,23 +257,32 @@ if __name__ == "__main__":
         # Verify TShark connection
         check_tshark()
 
-        # Select packet capture
+        # ----------------------------------
+        # DNS ANALYSIS
+        # ----------------------------------
+
         capture_file = "data/captures/dns.cap"
 
-        # Extract packet information
         packets = read_packet_capture(capture_file)
 
         print(f"\nPackets extracted: {len(packets)}")
 
-        # Display extracted packets
         for packet in packets:
             print(packet)
 
-        # Analyze DNS activity
         dns_summary = summarize_dns_activity(packets)
 
-        # Analyze TCP retransmissions
-        tcp_summary = analyze_tcp_retransmissions(capture_file)
+        # ----------------------------------
+        # TCP ANALYSIS
+        # ----------------------------------
 
-    except (FileNotFoundError, RuntimeError, subprocess.CalledProcessError) as error:
+        tcp_capture_file = "data/captures/tcp-ecn-sample.pcap"
+
+        tcp_summary = analyze_tcp_retransmissions(
+            tcp_capture_file
+        )
+
+    except (FileNotFoundError, RuntimeError,
+            subprocess.CalledProcessError) as error:
+
         print(f"\nApplication error: {error}")
