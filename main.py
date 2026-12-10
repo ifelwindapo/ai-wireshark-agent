@@ -170,6 +170,81 @@ def summarize_dns_activity(packets):
 
 
 
+
+# ==========================================
+# 5. TCP RETRANSMISSION ANALYSIS
+# ==========================================
+
+def analyze_tcp_retransmissions(capture_path):
+    """Identify and summarize TCP retransmission indicators."""
+
+    capture_path = Path(capture_path)
+
+    if not capture_path.is_file():
+        raise FileNotFoundError(
+            f"Capture file not found: {capture_path}"
+        )
+
+    command = [
+        TSHARK_PATH,
+        "-r", str(capture_path),
+
+        # Select packets identified as TCP retransmissions
+        "-Y", "tcp.analysis.retransmission",
+
+        # Return structured fields
+        "-T", "fields",
+        "-E", "header=y",
+        "-E", "separator=,",
+        "-E", "quote=d",
+
+        "-e", "frame.number",
+        "-e", "frame.time",
+        "-e", "ip.src",
+        "-e", "ip.dst",
+        "-e", "ipv6.src",
+        "-e", "ipv6.dst",
+        "-e", "tcp.srcport",
+        "-e", "tcp.dstport",
+        "-e", "tcp.stream",
+        "-e", "tcp.analysis.retransmission"
+    ]
+
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True
+    )
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"TShark TCP analysis error: {result.stderr}"
+        )
+
+    retransmissions = list(
+        csv.DictReader(io.StringIO(result.stdout))
+    )
+
+    print("\nTCP Retransmission Analysis")
+    print("---------------------------")
+    print(f"Retransmissions detected: {len(retransmissions)}")
+
+    if retransmissions:
+        print("\nRetransmission details:")
+
+        for packet in retransmissions:
+            print(packet)
+    else:
+        print("No TCP retransmissions were identified.")
+
+    return {
+        "retransmission_count": len(retransmissions),
+        "packets": retransmissions
+    }
+
+
+
+
 # ==========================================
 # 5. MAIN APPLICATION
 # ==========================================
@@ -194,6 +269,9 @@ if __name__ == "__main__":
 
         # Analyze DNS activity
         dns_summary = summarize_dns_activity(packets)
+
+        # Analyze TCP retransmissions
+        tcp_summary = analyze_tcp_retransmissions(capture_file)
 
     except (FileNotFoundError, RuntimeError, subprocess.CalledProcessError) as error:
         print(f"\nApplication error: {error}")
