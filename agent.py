@@ -1,5 +1,6 @@
 
 import json
+from pathlib import Path
 
 from openai import OpenAI, APIStatusError
 
@@ -21,10 +22,6 @@ from main import (
 client = OpenAI()
 
 MODEL = "gpt-4.1-mini"
-
-#DNS_CAPTURE = "data/captures/dns.cap"
-#TCP_CAPTURE = "data/captures/tcp-ecn-sample.pcap"
-
 
 
 # ==========================================
@@ -63,23 +60,8 @@ def build_available_functions(capture_path):
     }
 
 
-
 # ==========================================
-# 3. AVAILABLE PYTHON FUNCTIONS
-# ==========================================
-
-available_functions = {
-    "analyze_dns": analyze_dns,
-    "analyze_retransmissions": analyze_retransmissions,
-    "analyze_handshakes": analyze_handshakes,
-    "analyze_conversations": analyze_conversations,
-    "analyze_protocols": analyze_protocols,
-    "analyze_ip_activity": analyze_ip_activity,
-}
-
-
-# ==========================================
-# 4. AI TOOL DEFINITIONS
+# 3. AI TOOL DEFINITIONS
 # ==========================================
 
 tools = [
@@ -88,7 +70,7 @@ tools = [
         "name": "analyze_dns",
         "description": (
             "Analyze DNS queries, responses, and frequently "
-            "queried domains in the sample DNS capture."
+            "queried domains in the selected packet capture."
         ),
         "parameters": {
             "type": "object",
@@ -102,7 +84,7 @@ tools = [
         "type": "function",
         "name": "analyze_retransmissions",
         "description": (
-            "Analyze the TCP sample capture for retransmissions."
+            "Analyze the selected packet capture for TCP retransmissions."
         ),
         "parameters": {
             "type": "object",
@@ -116,9 +98,8 @@ tools = [
         "type": "function",
         "name": "analyze_handshakes",
         "description": (
-            "Analyze TCP handshake activity in the sample "
-            "TCP capture. Identify SYN requests and SYN-ACK "
-            "responses."
+            "Analyze TCP handshake activity in the selected capture. "
+            "Identify SYN requests and SYN-ACK responses."
         ),
         "parameters": {
             "type": "object",
@@ -132,7 +113,7 @@ tools = [
         "type": "function",
         "name": "analyze_conversations",
         "description": (
-            "Summarize TCP network conversations, endpoints, "
+            "Summarize TCP and UDP network conversations, endpoints, "
             "packet counts, and bytes transferred."
         ),
         "parameters": {
@@ -144,46 +125,45 @@ tools = [
         "strict": True
     },
     {
-    "type": "function",
-    "name": "analyze_protocols",
-    "description": (
-        "Analyze the distribution of network protocols "
-        "in the TCP sample capture. Return the total "
-        "number of packets and the count and percentage "
-        "of each identified protocol."
-    ),
-    "parameters": {
-        "type": "object",
-        "properties": {},
-        "required": [],
-        "additionalProperties": False
-    },
-    "strict": True
+        "type": "function",
+        "name": "analyze_protocols",
+        "description": (
+            "Analyze the distribution of network protocols in the "
+            "selected capture. Return packet counts and percentages."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": False
+        },
+        "strict": True
     },
     {
-    "type": "function",
-    "name": "analyze_ip_activity",
-    "description": (
-        "Analyze IP address activity in the TCP sample capture. "
-        "Identify unique IP addresses, packets sent, packets "
-        "received, and total packet appearances for each address."
-    ),
-    "parameters": {
-        "type": "object",
-        "properties": {},
-        "required": [],
-        "additionalProperties": False
-    },
-    "strict": True
+        "type": "function",
+        "name": "analyze_ip_activity",
+        "description": (
+            "Analyze IP address activity in the selected capture. "
+            "Identify unique IP addresses, packets sent, packets "
+            "received, and total packet appearances."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": False
+        },
+        "strict": True
     }
 ]
 
 
 # ==========================================
-# 5. ERROR REPORTING
+# 4. ERROR REPORTING
 # ==========================================
 
 def report_api_error(error):
+
     print("\nOpenAI API Error")
     print("----------------")
 
@@ -198,30 +178,86 @@ def report_api_error(error):
 
 
 # ==========================================
-# 6. AI AGENT
+# 5. AI AGENT
 # ==========================================
 
-def run_agent(user_request):
+def run_agent(user_request, capture_path):
 
+    available_functions = build_available_functions(capture_path)
+
+    
     instructions = """
     You are an AI network analysis assistant.
 
-    Investigate network activity using the available
-    Python analysis tools.
+    Your task is to investigate the selected packet
+    capture using the available Python analysis tools.
 
-    1. Understand the user's request.
-    2. Select the appropriate analysis tool.
-    3. Execute the requested analysis.
-    4. Interpret the actual results.
-    5. Explain your findings clearly.
+    INVESTIGATION PROCESS:
+
+    1. Understand the user's investigation request.
+
+    2. Determine which analysis tools are necessary.
+
+    3. For questions involving multiple aspects of
+    network activity, use multiple relevant tools.
+
+    4. Execute the selected tools and collect their
+    results.
+
+    5. Compare and interpret the results together.
+
+    6. Produce one organized investigation report.
+
+    TOOL SELECTION:
+
+    - Use analyze_dns for DNS activity.
+    - Use analyze_retransmissions for TCP retransmissions.
+    - Use analyze_handshakes for TCP SYN and SYN-ACK activity.
+    - Use analyze_conversations for TCP and UDP conversations.
+    - Use analyze_protocols for protocol distribution.
+    - Use analyze_ip_activity for IP address activity.
+
+    For a broad network overview, use all relevant
+    analysis tools rather than relying on just one.
+
+    For a specific question, only use the tools
+    necessary to answer it.
+
+    REPORTING:
+
+    Organize broad investigation reports into:
+
+    1. Executive Summary
+    2. Protocol Distribution
+    3. IP Address Activity
+    4. Network Conversations
+    5. TCP Retransmissions
+    6. TCP Handshake Activity (when relevant)
+    7. DNS Activity (when relevant)
+    8. Overall Observations and Limitations
+
+    Do not include sections for analyses that were
+    not performed.
+
+    ACCURACY:
 
     Never invent packet counts, IP addresses,
     domains, or network findings.
 
     Distinguish observations from conclusions.
-    If the available tools cannot answer a question,
-    explain the limitation.
+
+    A lack of detected retransmissions does not
+    prove that no packet loss occurred.
+
+    SYN and SYN-ACK packets alone do not prove
+    that a complete TCP handshake occurred.
+
+    Only make claims supported by actual tool results.
+
+    If a tool fails, report that limitation instead
+    of inventing or assuming its results.
     """
+
 
     print("\nAI Wireshark Agent is investigating...\n")
 
@@ -243,7 +279,7 @@ def run_agent(user_request):
         return
 
     # ======================================
-    # 7. TOOL-CALLING LOOP
+    # 6. TOOL-CALLING LOOP
     # ======================================
 
     for iteration in range(5):
@@ -312,7 +348,7 @@ def run_agent(user_request):
 
 
 # ==========================================
-# 8. MAIN PROGRAM
+# 7. MAIN PROGRAM
 # ==========================================
 
 if __name__ == "__main__":
@@ -321,8 +357,30 @@ if __name__ == "__main__":
     print("       AI WIRESHARK AGENT")
     print("================================")
 
-    request = input(
-        "\nWhat would you like me to investigate?\n> "
-    )
+    capture_path = input(
+        "\nEnter the path to your packet capture "
+        "(.pcap, .pcapng, or .cap):\n> "
+    ).strip().strip('"')
 
-    run_agent(request)
+    capture_file = Path(capture_path)
+
+    # Validate the selected capture.
+    if not capture_file.is_file():
+
+        print("\nError: Capture file does not exist.")
+
+    elif capture_file.suffix.lower() not in [
+        ".pcap", ".pcapng", ".cap"
+    ]:
+
+        print("\nError: Unsupported capture file format.")
+
+    else:
+
+        print(f"\nSelected capture: {capture_file}")
+
+        request = input(
+            "\nWhat would you like me to investigate?\n> "
+        )
+
+        run_agent(request, str(capture_file))

@@ -59,6 +59,7 @@ def list_network_interfaces():
 # 3. PACKET CAPTURE EXTRACTION
 # ==========================================
 
+
 def read_packet_capture(capture_path, limit=10):
     """Extract structured packet information from a capture."""
 
@@ -71,8 +72,14 @@ def read_packet_capture(capture_path, limit=10):
 
     command = [
         TSHARK_PATH,
-        "-r", str(capture_path),
-        "-c", str(limit),
+        "-r", str(capture_path)
+    ]
+
+    # Apply a packet limit only when one is provided.
+    if limit is not None:
+        command.extend(["-c", str(limit)])
+
+    command.extend([
         "-T", "fields",
         "-E", "header=y",
         "-E", "separator=,",
@@ -94,7 +101,7 @@ def read_packet_capture(capture_path, limit=10):
         "-e", "dns.flags.response",
         "-e", "udp.srcport",
         "-e", "udp.dstport"
-    ]
+    ])
 
     result = subprocess.run(
         command,
@@ -112,6 +119,7 @@ def read_packet_capture(capture_path, limit=10):
     )
 
     return packets
+
 
 
 # ==========================================
