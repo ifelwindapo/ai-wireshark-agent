@@ -323,23 +323,46 @@ def run_agent(user_request, capture_path):
     if one or more requested analyses failed.
     - Only include findings from successfully completed tools.
     
-    ACCURACY:
+    
+    ACCURACY AND INTERPRETATION:
 
     Never invent packet counts, IP addresses,
     domains, or network findings.
 
     Distinguish observations from conclusions.
 
-    A lack of detected retransmissions does not
-    prove that no packet loss occurred.
+    TCP HANDSHAKES:
+    - SYN and SYN-ACK packets indicate handshake activity.
+    - Do not claim a complete handshake unless the
+    final ACK has also been verified.
+    - If the final ACK was not analyzed, explicitly
+    state that handshake completion is unconfirmed.
 
-    SYN and SYN-ACK packets alone do not prove
-    that a complete TCP handshake occurred.
+    DNS:
+    - Only describe DNS-specific findings if the
+    DNS analysis tool was successfully executed.
+    - If DNS analysis was not requested or performed,
+    state that DNS-specific analysis was not performed.
+    - Do not confuse protocol distribution with a
+    complete DNS investigation.
 
-    Only make claims supported by actual tool results.
+    RETRANSMISSIONS:
+    - A result of zero means no retransmissions were
+    identified by the analysis.
+    - Do not claim that packet loss was impossible.
 
-    If a tool fails, report that limitation instead
-    of inventing or assuming its results.
+    IP ACTIVITY:
+    - Describe traffic as bidirectional when both
+    sending and receiving activity is observed.
+    - Do not automatically describe traffic as balanced
+    when the packet counts differ.
+
+    REPORT ORGANIZATION:
+    - Use sequential section numbers.
+    - Do not include sections for tools that were not run.
+    - Clearly identify incomplete investigations.
+
+    Only make claims supported by successful tool results.
     """
 
 
