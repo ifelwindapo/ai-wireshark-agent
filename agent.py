@@ -1,8 +1,9 @@
-
 import json
 from pathlib import Path
 
 from openai import OpenAI, APIStatusError
+
+from report_generator import generate_reports
 
 from main import (
     read_packet_capture,
@@ -398,9 +399,27 @@ def run_agent(user_request, capture_path):
 
         # No more tool calls: display final answer.
         if not function_calls:
+
+            report_text = response.output_text
+
             print("\nAgent Analysis:")
-            print(response.output_text)
+            print(report_text)
+
+            try:
+                report_files = generate_reports(
+                    report_text,
+                    capture_path
+                )
+
+                print("\nInvestigation reports generated successfully!")
+                print("Markdown:", report_files["markdown"])
+                print("PDF:", report_files["pdf"])
+
+            except Exception as error:
+                print("\nReport generation failed:", error)
+
             return
+
 
         # Preserve the previous response items.
         tool_outputs = list(response.output)
