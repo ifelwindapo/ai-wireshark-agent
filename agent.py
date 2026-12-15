@@ -170,7 +170,14 @@ TOOL_REQUIRED_FIELDS = {
         "dns_packets",
         "queries",
         "responses",
-        "domains"
+        "domains",
+        "query_record_types",
+        "response_record_types",
+        "response_codes",
+        "query_response_correlation",
+        "matched_query_response_count",
+        "unmatched_query_count",
+        "unmatched_responses"
     ],
     "analyze_retransmissions": [
         "retransmission_count",
@@ -363,6 +370,18 @@ def run_agent(user_request, capture_path):
       the DNS analysis tool was not executed.
     - Do not confuse protocol distribution with a
       complete DNS investigation.
+    - Report query and response counts separately.
+    - Use the analyzer's correlation results; never infer
+      matching from equal query and response totals.
+    - DNS response code 0 means NOERROR. This does not
+      by itself prove that the requested name has an answer.
+    - DNS response code 3 means NXDOMAIN for that response.
+    - Report answer counts when available. Do not claim
+      successful name resolution solely from NOERROR.
+    - Use returned record-type names and counts. If a type
+      is numeric and not decoded, label it as numeric.
+    - Do not identify a host's role or ownership solely
+      from its IP address or port number.
 
     RETRANSMISSIONS:
 
@@ -413,98 +432,95 @@ def run_agent(user_request, capture_path):
     # 7. TOOL-CALLING LOOP
     # ======================================
 
-    for iteration in range(5):
+    executed_tools = set()
+    cached_tool_results = {}
+    max_rounds = 8
+
+    def finish_report(final_response):
+        report_text = final_response.output_text
+
+        print("\nAgent Analysis:")
+        print(report_text)
+
+        try:
+            report_files = generate_reports(
+                report_text,
+                capture_path,
+                analysis_results
+            )
+            print("\nInvestigation reports generated successfully!")
+            print("Markdown:", report_files["markdown"])
+            print("PDF:", report_files["pdf"])
+        except Exception as error:
+            print("\nReport generation failed:", error)
+
+    for iteration in range(max_rounds):
 
         function_calls = [
             item for item in response.output
             if item.type == "function_call"
         ]
 
-        # No more tool calls: display final answer.
         if not function_calls:
-
-            report_text = response.output_text
-
-            print("\nAgent Analysis:")
-            print(report_text)
-
-            try:
-                report_files = generate_reports(
-                    report_text,
-                    capture_path,
-                    analysis_results
-                )
-
-                print("\nInvestigation reports generated successfully!")
-                print("Markdown:", report_files["markdown"])
-                print("PDF:", report_files["pdf"])
-
-            except Exception as error:
-                print("\nReport generation failed:", error)
-
+            finish_report(response)
             return
 
-        # Preserve the previous response items.
         tool_outputs = list(response.output)
+        new_tool_executed = False
 
-        # Execute requested Python functions.
         for call in function_calls:
-
             print(f"\nExecuting tool: {call.name}")
 
-            function = available_functions.get(call.name)
-
-            if function is None:
-
-                tool_result = {
-                    "status": "error",
-                    "error": "Unknown tool requested."
-                }
-
-                print("Tool execution failed.")
+            if call.name in executed_tools:
+                tool_result = cached_tool_results[call.name]
+                print("Already executed; reusing the previous result.")
 
             else:
+                function = available_functions.get(call.name)
 
-                try:
-                    result = function()
-
-                    is_valid, validation_message = (
-                        validate_tool_result(call.name, result)
-                    )
-
-                    if is_valid:
-
-                        tool_result = {
-                            "status": "success",
-                            "validation": validation_message,
-                            "data": result
-                        }
-
-                        print("Tool execution successful.")
-                        print("Validation:", validation_message)
-
-                    else:
-
-                        tool_result = {
-                            "status": "error",
-                            "validation": validation_message,
-                            "error": "Tool returned an invalid result."
-                        }
-
-                        print("Tool result validation failed.")
-                        print("Reason:", validation_message)
-
-                except Exception as error:
-
+                if function is None:
                     tool_result = {
                         "status": "error",
-                        "error": str(error)
+                        "error": "Unknown tool requested."
                     }
-
                     print("Tool execution failed.")
-                    print("Reason:", error)
 
-            analysis_results[call.name] = tool_result
+                else:
+                    try:
+                        result = function()
+                        is_valid, validation_message = (
+                            validate_tool_result(call.name, result)
+                        )
+
+                        if is_valid:
+                            tool_result = {
+                                "status": "success",
+                                "validation": validation_message,
+                                "data": result
+                            }
+                            print("Tool execution successful.")
+                            print("Validation:", validation_message)
+                        else:
+                            tool_result = {
+                                "status": "error",
+                                "validation": validation_message,
+                                "error": "Tool returned an invalid result."
+                            }
+                            print("Tool result validation failed.")
+                            print("Reason:", validation_message)
+
+                    except Exception as error:
+                        tool_result = {
+                            "status": "error",
+                            "error": str(error)
+                        }
+                        print("Tool execution failed.")
+                        print("Reason:", error)
+
+                executed_tools.add(call.name)
+                cached_tool_results[call.name] = tool_result
+                analysis_results[call.name] = tool_result
+                new_tool_executed = True
 
             tool_outputs.append({
                 "type": "function_call_output",
@@ -512,7 +528,30 @@ def run_agent(user_request, capture_path):
                 "output": json.dumps(tool_result)
             })
 
-        # Send tool results back to the AI.
+        # If the model only requested tools already executed, ask it
+        # for a final report with further tool use disabled.
+        if not new_tool_executed:
+            final_instructions = instructions + """
+
+            FINAL RESPONSE:
+            All requested analysis tools have already been executed.
+            Do not request additional tools. Produce the final report
+            using only the supplied results. Identify any analysis
+            that was not performed.
+            """
+
+            try:
+                final_response = client.responses.create(
+                    model=MODEL,
+                    instructions=final_instructions,
+                    input=tool_outputs,
+                    tools=[]
+                )
+                finish_report(final_response)
+            except Exception as error:
+                report_api_error(error)
+            return
+
         try:
             response = client.responses.create(
                 model=MODEL,
@@ -520,16 +559,33 @@ def run_agent(user_request, capture_path):
                 input=tool_outputs,
                 tools=tools
             )
-
         except APIStatusError as error:
             report_api_error(error)
             return
-
         except Exception as error:
             report_api_error(error)
             return
 
-    print("\nThe agent reached its tool-call limit.")
+    # Fallback: produce a report instead of ending silently.
+    final_instructions = instructions + """
+
+    FINAL RESPONSE:
+    The analysis tool-call budget has been reached.
+    Do not request additional tools. Produce the best possible
+    report using the successful results already supplied.
+    Identify any requested analysis that was not completed.
+    """
+
+    try:
+        final_response = client.responses.create(
+            model=MODEL,
+            instructions=final_instructions,
+            input=response.output,
+            tools=[]
+        )
+        finish_report(final_response)
+    except Exception as error:
+        report_api_error(error)
 
 
 # ==========================================

@@ -2,6 +2,7 @@
 import subprocess
 import csv
 import io
+import re
 
 from pathlib import Path
 from collections import Counter
@@ -88,6 +89,7 @@ def read_packet_capture(capture_path, limit=10):
         # Packet information
         "-e", "frame.number",
         "-e", "frame.time",
+        "-e", "frame.time_epoch",
         "-e", "ip.src",
         "-e", "ipv6.src",
         "-e", "ip.dst",
@@ -96,11 +98,21 @@ def read_packet_capture(capture_path, limit=10):
         "-e", "frame.len",
 
         # DNS information
+        "-e", "dns.id",
         "-e", "dns.qry.name",
         "-e", "dns.qry.type",
         "-e", "dns.flags.response",
+        "-e", "dns.flags.rcode",
+        "-e", "dns.count.answers",
+        "-e", "dns.resp.type",
+        "-e", "dns.a",
+        "-e", "dns.aaaa",
+        "-e", "dns.ptr.domain_name",
+        "-e", "dns.time",
         "-e", "udp.srcport",
-        "-e", "udp.dstport"
+        "-e", "udp.dstport",
+        "-e", "tcp.srcport",
+        "-e", "tcp.dstport"
     ])
 
     result = subprocess.run(
@@ -128,57 +140,250 @@ def read_packet_capture(capture_path, limit=10):
 
 
 def summarize_dns_activity(packets):
-    """Summarize DNS queries, responses, and domains."""
+    """
+    Summarize DNS queries/responses and correlate only when the transaction
+    ID, reversed endpoints/ports, query name, and query type all agree.
+    """
 
-    # Identify DNS packets using TShark's Boolean values
     dns_packets = [
         packet for packet in packets
-        if packet.get("dns.flags.response", "").lower()
-        in ("true", "false")
+        if packet.get("dns.flags.response", "").strip().lower()
+        in ("true", "false", "1", "0")
+    ]
+    queries = [
+        packet for packet in dns_packets
+        if packet.get("dns.flags.response", "").strip().lower() in ("false", "0")
+    ]
+    responses = [
+        packet for packet in dns_packets
+        if packet.get("dns.flags.response", "").strip().lower() in ("true", "1")
     ]
 
-    # Count DNS queries
-    queries = sum(
-        packet["dns.flags.response"].lower() == "false"
-        for packet in dns_packets
-    )
-
-    # Count DNS responses
-    responses = sum(
-        packet["dns.flags.response"].lower() == "true"
-        for packet in dns_packets
-    )
-
-    # Count domain names in DNS queries only
     domains = Counter(
-        packet["dns.qry.name"]
-        for packet in dns_packets
-        if packet.get("dns.flags.response", "").lower() == "false"
-        and packet.get("dns.qry.name")
+        packet.get("dns.qry.name", "").strip()
+        for packet in queries if packet.get("dns.qry.name", "").strip()
     )
+
+    record_type_names = {
+        "1": "A", "2": "NS", "5": "CNAME", "6": "SOA",
+        "12": "PTR", "15": "MX", "16": "TXT", "28": "AAAA",
+        "29": "LOC", "33": "SRV", "41": "OPT", "255": "ANY",
+        "srv": "SRV",
+    }
+    response_code_names = {
+        "0": "NOERROR", "1": "FORMERR", "2": "SERVFAIL",
+        "3": "NXDOMAIN", "4": "NOTIMP", "5": "REFUSED",
+    }
+
+    def split_values(value):
+        return [
+            item.strip() for item in re.split(r"[,;]", str(value or ""))
+            if item.strip()
+        ]
+
+    def normalize_type(raw):
+        raw = str(raw or "").strip()
+        return record_type_names.get(raw.lower(), raw or "unknown")
+
+    query_types = Counter()
+    response_types = Counter()
+    response_codes = Counter()
+    answer_counts = Counter()
+    response_times = []
+
+    for packet in queries:
+        for raw_type in split_values(packet.get("dns.qry.type", "")):
+            query_types[normalize_type(raw_type)] += 1
+
+    for packet in responses:
+        for raw_type in split_values(packet.get("dns.resp.type", "")):
+            response_types[normalize_type(raw_type)] += 1
+
+        raw_code = packet.get("dns.flags.rcode", "").strip()
+        label = response_code_names.get(raw_code, f"UNKNOWN ({raw_code})") if raw_code else "not available"
+        response_codes[label] += 1
+
+        raw_answers = packet.get("dns.count.answers", "").strip()
+        try:
+            answer_counts[int(raw_answers)] += 1
+        except (TypeError, ValueError):
+            answer_counts["not available"] += 1
+
+        try:
+            response_times.append(float(packet["dns.time"]))
+        except (KeyError, TypeError, ValueError):
+            pass
+
+    def endpoint(packet, direction):
+        if direction == "source":
+            address = packet.get("ip.src") or packet.get("ipv6.src") or ""
+            port = packet.get("udp.srcport") or packet.get("tcp.srcport") or ""
+        else:
+            address = packet.get("ip.dst") or packet.get("ipv6.dst") or ""
+            port = packet.get("udp.dstport") or packet.get("tcp.dstport") or ""
+        return address, port
+
+    def correlation_key(packet, is_response):
+        source = endpoint(packet, "source")
+        destination = endpoint(packet, "destination")
+        if is_response:
+            source, destination = destination, source
+
+        dns_id = packet.get("dns.id", "").strip()
+        domain = packet.get("dns.qry.name", "").strip().lower()
+        query_type = packet.get("dns.qry.type", "").strip()
+
+        # Incomplete keys are deliberately not correlated.
+        if not all((dns_id, source[0], source[1],
+                    destination[0], destination[1], domain, query_type)):
+            return None
+
+        return dns_id, source, destination, domain, query_type
+
+    response_index = {}
+    for packet in responses:
+        key = correlation_key(packet, is_response=True)
+        if key is not None:
+            response_index.setdefault(key, []).append(packet)
+
+    for items in response_index.values():
+        items.sort(key=lambda p: int(p.get("frame.number") or 0))
+
+    correlations = []
+    matched_frames = set()
+
+    for query in sorted(queries, key=lambda p: int(p.get("frame.number") or 0)):
+        query_frame = int(query.get("frame.number") or 0)
+        key = correlation_key(query, is_response=False)
+        candidates = response_index.get(key, []) if key else []
+        match = next(
+            (
+                candidate for candidate in candidates
+                if int(candidate.get("frame.number") or 0) > query_frame
+                and int(candidate.get("frame.number") or 0) not in matched_frames
+            ),
+            None
+        )
+
+        if match:
+            response_frame = int(match.get("frame.number") or 0)
+            matched_frames.add(response_frame)
+            raw_code = match.get("dns.flags.rcode", "").strip()
+            code_label = response_code_names.get(raw_code, f"UNKNOWN ({raw_code})") if raw_code else "not available"
+            raw_answers = match.get("dns.count.answers", "").strip()
+            try:
+                answer_count = int(raw_answers) if raw_answers else None
+            except ValueError:
+                answer_count = None
+            try:
+                response_time = float(match["dns.time"])
+            except (KeyError, TypeError, ValueError):
+                response_time = None
+
+            correlations.append({
+                "query_frame": query_frame,
+                "response_frame": response_frame,
+                "dns_id": query.get("dns.id", ""),
+                "domain": query.get("dns.qry.name", ""),
+                "query_type": normalize_type(query.get("dns.qry.type", "")),
+                "response_code": code_label,
+                "answer_count": answer_count,
+                "dns_response_time": response_time,
+                "status": "correlated response observed",
+            })
+        else:
+            correlations.append({
+                "query_frame": query_frame,
+                "response_frame": None,
+                "dns_id": query.get("dns.id", ""),
+                "domain": query.get("dns.qry.name", ""),
+                "query_type": normalize_type(query.get("dns.qry.type", "")),
+                "response_code": None,
+                "answer_count": None,
+                "dns_response_time": None,
+                "status": "no matching response found in capture",
+            })
+
+    unmatched_responses = [
+        {
+            "response_frame": int(packet.get("frame.number") or 0),
+            "dns_id": packet.get("dns.id", ""),
+            "domain": packet.get("dns.qry.name", ""),
+            "response_code": packet.get("dns.flags.rcode", ""),
+        }
+        for packet in responses
+        if int(packet.get("frame.number") or 0) not in matched_frames
+    ]
+
+    matched_count = sum(
+        item["status"] == "correlated response observed"
+        for item in correlations
+    )
+    unmatched_query_count = len(queries) - matched_count
 
     print("\nDNS Activity Summary")
     print("--------------------")
-
     print(f"DNS packets: {len(dns_packets)}")
-    print(f"DNS queries: {queries}")
-    print(f"DNS responses: {responses}")
+    print(f"DNS queries: {len(queries)}")
+    print(f"DNS responses: {len(responses)}")
 
     print("\nMost frequent queried domains:")
-
     for domain, count in domains.most_common(10):
         print(f"{domain}: {count}")
 
+    print("\nDNS response codes:")
+    for label, count in response_codes.items():
+        print(f"{label}: {count}")
+
+    print("\nDNS query record types:")
+    for record_type, count in query_types.items():
+        print(f"{record_type}: {count}")
+
+    print("\nDNS response record types:")
+    for record_type, count in response_types.items():
+        print(f"{record_type}: {count}")
+
+    print("\nDNS answer-count distribution:")
+    for count, occurrences in answer_counts.items():
+        print(f"{count} answers: {occurrences} response(s)")
+
+    print("\nDNS query/response correlation:")
+    print(f"Queries with a matching response observed: {matched_count}")
+    print(f"Queries without a matching response observed: {unmatched_query_count}")
+    print(f"Responses without a matched query: {len(unmatched_responses)}")
+
+    print("\nIndividual DNS query/response results:")
+    for item in correlations:
+        print(
+            f"Query frame {item['query_frame']} | "
+            f"Response frame {item['response_frame'] or 'not observed'} | "
+            f"ID {item['dns_id']} | {item['domain']} ({item['query_type']}) | "
+            f"RCODE {item['response_code'] or 'N/A'} | "
+            f"Answers {item['answer_count'] if item['answer_count'] is not None else 'N/A'} | "
+            f"DNS time {item['dns_response_time'] if item['dns_response_time'] is not None else 'N/A'} | "
+            f"{item['status']}"
+        )
+
     return {
         "dns_packets": len(dns_packets),
-        "queries": queries,
-        "responses": responses,
-        "domains": dict(domains)
+        "queries": len(queries),
+        "responses": len(responses),
+        "domains": dict(domains),
+        "query_record_types": dict(query_types),
+        "response_record_types": dict(response_types),
+        "response_codes": dict(response_codes),
+        "answer_count_distribution": dict(answer_counts),
+        "query_response_correlation": correlations,
+        "matched_query_response_count": matched_count,
+        "unmatched_query_count": unmatched_query_count,
+        "unmatched_responses": unmatched_responses,
+        "response_time_count": len(response_times),
+        "response_time_min": min(response_times) if response_times else None,
+        "response_time_max": max(response_times) if response_times else None,
+        "response_time_average": (
+            sum(response_times) / len(response_times) if response_times else None
+        ),
     }
-
-
-
-
 # ==========================================
 # 5. TCP RETRANSMISSION ANALYSIS
 # ==========================================
@@ -208,6 +413,7 @@ def analyze_tcp_retransmissions(capture_path):
 
         "-e", "frame.number",
         "-e", "frame.time",
+        "-e", "frame.time_epoch",
         "-e", "ip.src",
         "-e", "ip.dst",
         "-e", "ipv6.src",
