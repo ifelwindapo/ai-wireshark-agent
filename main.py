@@ -419,7 +419,120 @@ def analyze_protocol_distribution(capture_path):
 
 
 # ==========================================
-# 8. CONVERSATION ANALYSIS
+# 8. IP ADDRESS ANALYSIS
+# ==========================================
+
+def analyze_ip_addresses(capture_path):
+    """Analyze source and destination IP address activity."""
+
+    capture_path = Path(capture_path)
+
+    if not capture_path.is_file():
+        raise FileNotFoundError(
+            f"Capture file not found: {capture_path}"
+        )
+
+    command = [
+        TSHARK_PATH,
+        "-r", str(capture_path),
+        "-T", "fields",
+        "-E", "header=y",
+        "-E", "separator=,",
+        "-E", "quote=d",
+        "-E", "occurrence=f",
+
+        # IPv4 and IPv6 source and destination addresses
+        "-e", "ip.src",
+        "-e", "ipv6.src",
+        "-e", "ip.dst",
+        "-e", "ipv6.dst"
+    ]
+
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True
+    )
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"TShark IP analysis error: {result.stderr}"
+        )
+
+    packets = list(
+        csv.DictReader(io.StringIO(result.stdout))
+    )
+
+    # Store activity for each IP address.
+    ip_activity = {}
+
+    for packet in packets:
+
+        src_ip = packet.get("ip.src") or packet.get("ipv6.src")
+        dst_ip = packet.get("ip.dst") or packet.get("ipv6.dst")
+
+        # Count packets sent by the source address.
+        if src_ip:
+            if src_ip not in ip_activity:
+                ip_activity[src_ip] = {
+                    "packets_sent": 0,
+                    "packets_received": 0
+                }
+
+            ip_activity[src_ip]["packets_sent"] += 1
+
+        # Count packets received by the destination address.
+        if dst_ip:
+            if dst_ip not in ip_activity:
+                ip_activity[dst_ip] = {
+                    "packets_sent": 0,
+                    "packets_received": 0
+                }
+
+            ip_activity[dst_ip]["packets_received"] += 1
+
+    # Calculate total appearances for each address.
+    for address in ip_activity:
+        sent = ip_activity[address]["packets_sent"]
+        received = ip_activity[address]["packets_received"]
+
+        ip_activity[address]["total_packets"] = sent + received
+
+    # Rank addresses by total packet appearances.
+    ranked_addresses = sorted(
+        ip_activity.items(),
+        key=lambda item: item[1]["total_packets"],
+        reverse=True
+    )
+
+    total_packets = len(packets)
+    unique_addresses = len(ip_activity)
+
+    print(f"\nAnalyzing IP addresses in: {capture_path}")
+    print("\nIP Address Analysis")
+    print("-------------------")
+    print(f"Total packets analyzed: {total_packets}")
+    print(f"Unique IP addresses: {unique_addresses}")
+
+    print("\nIP Address Activity:")
+
+    for address, statistics in ranked_addresses:
+        print(f"\nIP Address: {address}")
+        print(f"Packets sent: {statistics['packets_sent']}")
+        print(f"Packets received: {statistics['packets_received']}")
+        print(f"Total appearances: {statistics['total_packets']}")
+
+    return {
+        "total_packets": total_packets,
+        "unique_ip_addresses": unique_addresses,
+        "ip_activity": ip_activity
+    }
+
+
+
+
+# ==========================================
+# 9. CONVERSATION ANALYSIS
 # ==========================================
 
 def summarize_conversations(capture_path):
@@ -503,7 +616,7 @@ def summarize_conversations(capture_path):
 
 
 # ==========================================
-# 9. MAIN APPLICATION
+# 10. MAIN APPLICATION
 # ==========================================
 
 if __name__ == "__main__":
@@ -555,6 +668,19 @@ if __name__ == "__main__":
         tcp_protocol_summary = analyze_protocol_distribution(
             tcp_capture_file
         )
+
+        # ----------------------------------
+        # IP ADDRESS ANALYSIS
+        # ----------------------------------
+
+        dns_ip_summary = analyze_ip_addresses(
+            capture_file
+        )
+
+        tcp_ip_summary = analyze_ip_addresses(
+            tcp_capture_file
+        )
+
 
     except (FileNotFoundError, RuntimeError,
             subprocess.CalledProcessError) as error:
