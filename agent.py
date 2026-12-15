@@ -10,6 +10,7 @@ from main import (
     analyze_tcp_handshakes,
     summarize_conversations,
     analyze_protocol_distribution,
+    analyze_ip_addresses,
 )
 
 
@@ -46,6 +47,10 @@ def analyze_protocols():
     return analyze_protocol_distribution(TCP_CAPTURE)
 
 
+def analyze_ip_activity():
+    return analyze_ip_addresses(TCP_CAPTURE)
+
+
 def analyze_conversations():
     conversations = summarize_conversations(TCP_CAPTURE)
 
@@ -64,6 +69,7 @@ available_functions = {
     "analyze_handshakes": analyze_handshakes,
     "analyze_conversations": analyze_conversations,
     "analyze_protocols": analyze_protocols,
+    "analyze_ip_activity": analyze_ip_activity,
 }
 
 
@@ -140,6 +146,22 @@ tools = [
         "in the TCP sample capture. Return the total "
         "number of packets and the count and percentage "
         "of each identified protocol."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": False
+    },
+    "strict": True
+    },
+    {
+    "type": "function",
+    "name": "analyze_ip_activity",
+    "description": (
+        "Analyze IP address activity in the TCP sample capture. "
+        "Identify unique IP addresses, packets sent, packets "
+        "received, and total packet appearances for each address."
     ),
     "parameters": {
         "type": "object",
