@@ -22,41 +22,46 @@ client = OpenAI()
 
 MODEL = "gpt-4.1-mini"
 
-DNS_CAPTURE = "data/captures/dns.cap"
-TCP_CAPTURE = "data/captures/tcp-ecn-sample.pcap"
+#DNS_CAPTURE = "data/captures/dns.cap"
+#TCP_CAPTURE = "data/captures/tcp-ecn-sample.pcap"
+
 
 
 # ==========================================
 # 2. NETWORK ANALYSIS FUNCTIONS
 # ==========================================
 
-def analyze_dns():
-    packets = read_packet_capture(DNS_CAPTURE, limit=10)
-    return summarize_dns_activity(packets)
+def build_available_functions(capture_path):
 
+    def analyze_dns():
+        packets = read_packet_capture(capture_path, limit=None)
+        return summarize_dns_activity(packets)
 
-def analyze_retransmissions():
-    return analyze_tcp_retransmissions(TCP_CAPTURE)
+    def analyze_retransmissions():
+        return analyze_tcp_retransmissions(capture_path)
 
+    def analyze_handshakes():
+        return analyze_tcp_handshakes(capture_path)
 
-def analyze_handshakes():
-    return analyze_tcp_handshakes(TCP_CAPTURE)
+    def analyze_protocols():
+        return analyze_protocol_distribution(capture_path)
 
+    def analyze_ip_activity():
+        return analyze_ip_addresses(capture_path)
 
-def analyze_protocols():
-    return analyze_protocol_distribution(TCP_CAPTURE)
+    def analyze_conversations():
+        conversations = summarize_conversations(capture_path)
+        return list(conversations.values())
 
+    return {
+        "analyze_dns": analyze_dns,
+        "analyze_retransmissions": analyze_retransmissions,
+        "analyze_handshakes": analyze_handshakes,
+        "analyze_conversations": analyze_conversations,
+        "analyze_protocols": analyze_protocols,
+        "analyze_ip_activity": analyze_ip_activity,
+    }
 
-def analyze_ip_activity():
-    return analyze_ip_addresses(TCP_CAPTURE)
-
-
-def analyze_conversations():
-    conversations = summarize_conversations(TCP_CAPTURE)
-
-    # Convert the conversation dictionary into a
-    # JSON-serializable list.
-    return list(conversations.values())
 
 
 # ==========================================
