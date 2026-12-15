@@ -99,8 +99,10 @@ tools = [
         "type": "function",
         "name": "analyze_handshakes",
         "description": (
-            "Analyze TCP handshake activity in the selected capture. "
-            "Identify SYN requests and SYN-ACK responses."
+            "Analyze TCP three-way handshake activity in the selected "
+            "capture. Identify SYN requests, matching SYN-ACK responses, "
+            "and final ACK packets. Classify handshake attempts as "
+            "completed, incomplete, or unanswered."
         ),
         "parameters": {
             "type": "object",
@@ -159,8 +161,6 @@ tools = [
 ]
 
 
-
-
 # ==========================================
 # 4. TOOL RESULT VALIDATION
 # ==========================================
@@ -179,7 +179,11 @@ TOOL_REQUIRED_FIELDS = {
     "analyze_handshakes": [
         "syn_requests",
         "syn_ack_responses",
-        "syn_packets"
+        "syn_packets",
+        "completed_handshakes",
+        "incomplete_handshakes",
+        "unanswered_syn_requests",
+        "handshake_attempts"
     ],
     "analyze_conversations": None,
     "analyze_protocols": [
@@ -225,8 +229,12 @@ def validate_tool_result(tool_name, result):
             + ", ".join(missing_fields)
         )
 
-    return True, "Result structure is valid."
+    # The handshake analyzer must return a list of attempts.
+    if tool_name == "analyze_handshakes":
+        if not isinstance(result["handshake_attempts"], list):
+            return False, "Expected handshake_attempts to be a list."
 
+    return True, "Result structure is valid."
 
 
 # ==========================================
@@ -257,7 +265,7 @@ def run_agent(user_request, capture_path):
     available_functions = build_available_functions(capture_path)
 
     analysis_results = {}
-    
+
     instructions = """
     You are an AI network analysis assistant.
 
@@ -267,24 +275,18 @@ def run_agent(user_request, capture_path):
     INVESTIGATION PROCESS:
 
     1. Understand the user's investigation request.
-
     2. Determine which analysis tools are necessary.
-
     3. For questions involving multiple aspects of
-    network activity, use multiple relevant tools.
-
-    4. Execute the selected tools and collect their
-    results.
-
+       network activity, use multiple relevant tools.
+    4. Execute the selected tools and collect their results.
     5. Compare and interpret the results together.
-
     6. Produce one organized investigation report.
 
     TOOL SELECTION:
 
     - Use analyze_dns for DNS activity.
     - Use analyze_retransmissions for TCP retransmissions.
-    - Use analyze_handshakes for TCP SYN and SYN-ACK activity.
+    - Use analyze_handshakes for TCP three-way handshake activity.
     - Use analyze_conversations for TCP and UDP conversations.
     - Use analyze_protocols for protocol distribution.
     - Use analyze_ip_activity for IP address activity.
@@ -317,15 +319,14 @@ def run_agent(user_request, capture_path):
 
     - If status is "success", use the returned data.
     - If status is "error", do not treat the result as a
-    successful analysis.
+      successful analysis.
     - If a tool fails, clearly identify which analysis
-    could not be completed.
+      could not be completed.
     - Do not interpret missing results as zero activity.
     - Do not describe an investigation as comprehensive
-    if one or more requested analyses failed.
+      if one or more requested analyses failed.
     - Only include findings from successfully completed tools.
-    
-    
+
     ACCURACY AND INTERPRETATION:
 
     Never invent packet counts, IP addresses,
@@ -334,45 +335,60 @@ def run_agent(user_request, capture_path):
     Distinguish observations from conclusions.
 
     TCP HANDSHAKES:
-    - SYN and SYN-ACK packets indicate handshake activity.
-    - Do not claim a complete handshake unless the
-    final ACK has also been verified.
-    - If the final ACK was not analyzed, explicitly
-    state that handshake completion is unconfirmed.
+
+    - Use the handshake analysis results to distinguish
+      completed, incomplete, and unanswered attempts.
+    - A completed handshake requires a matching SYN,
+      SYN-ACK, and final ACK.
+    - Only classify a handshake as complete when the
+      analyzer confirms the expected sequence numbers.
+    - Report the number of completed handshakes,
+      incomplete handshakes, and unanswered SYN requests.
+    - Include relevant client and server endpoints.
+    - Include frame numbers when available.
+    - Do not interpret an incomplete handshake as proof
+      that a connection failed.
+    - A missing packet may be caused by capture limitations,
+      including a capture that started late or ended early.
+    - Do not claim that a handshake completed if the
+      analyzer could not confirm the final ACK.
 
     DNS:
+
     - Only describe DNS-specific findings if the
-    DNS analysis tool was successfully executed.
+      DNS analysis tool was successfully executed.
     - If DNS analysis was not requested or performed,
-    state that DNS-specific analysis was not performed.
+      state that DNS-specific analysis was not performed.
     - Never imply that DNS activity was absent when
-    the DNS analysis tool was not executed.
+      the DNS analysis tool was not executed.
     - Do not confuse protocol distribution with a
-    complete DNS investigation.
+      complete DNS investigation.
 
     RETRANSMISSIONS:
+
     - A result of zero means no retransmissions were
-    identified by the analysis.
+      identified by the analysis.
     - Do not claim that packet loss was impossible.
     - Do not infer overall connection stability from
-    the absence of detected retransmissions.
+      the absence of detected retransmissions.
     - Do not state that packet loss was or was not detected
-    unless a dedicated packet-loss analysis was performed.
+      unless a dedicated packet-loss analysis was performed.
 
     IP ACTIVITY:
+
     - Describe traffic as bidirectional when both
-    sending and receiving activity is observed.
+      sending and receiving activity is observed.
     - Do not automatically describe traffic as balanced
-    when the packet counts differ.
+      when the packet counts differ.
 
     REPORT ORGANIZATION:
+
     - Use sequential section numbers.
     - Do not include sections for tools that were not run.
     - Clearly identify incomplete investigations.
 
     Only make claims supported by successful tool results.
     """
-
 
     print("\nAI Wireshark Agent is investigating...\n")
 
@@ -428,11 +444,9 @@ def run_agent(user_request, capture_path):
 
             return
 
-
         # Preserve the previous response items.
         tool_outputs = list(response.output)
 
-        
         # Execute requested Python functions.
         for call in function_calls:
 
@@ -497,7 +511,6 @@ def run_agent(user_request, capture_path):
                 "call_id": call.call_id,
                 "output": json.dumps(tool_result)
             })
-
 
         # Send tool results back to the AI.
         try:

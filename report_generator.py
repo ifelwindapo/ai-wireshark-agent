@@ -232,6 +232,41 @@ def build_markdown_tables(analysis_results):
         sections.append(
             f"| SYN-ACK responses | {handshakes.get('syn_ack_responses', 0)} |"
         )
+        sections.append(
+            f"| Completed handshakes | {handshakes.get('completed_handshakes', 0)} |"
+        )
+        sections.append(
+            f"| Incomplete handshakes | {handshakes.get('incomplete_handshakes', 0)} |"
+        )
+        sections.append(
+            f"| Unanswered SYN requests | {handshakes.get('unanswered_syn_requests', 0)} |"
+        )
+
+        attempts = handshakes.get("handshake_attempts", [])
+
+        if attempts:
+            sections.append("")
+            sections.append("#### Individual Handshake Attempts")
+            sections.append(
+                "| TCP Stream | Client | Server | SYN Frame | SYN-ACK Frame | Final ACK Frame | Status |"
+            )
+            sections.append(
+                "|---:|---|---|---:|---:|---:|---|"
+            )
+
+            for attempt in attempts:
+                stream = attempt.get("tcp_stream", attempt.get("stream", "N/A"))
+                client = attempt.get("client", "N/A")
+                server = attempt.get("server", "N/A")
+                syn_frame = attempt.get("syn_frame", "N/A")
+                syn_ack_frame = attempt.get("syn_ack_frame", "N/A")
+                final_ack_frame = attempt.get("final_ack_frame", "N/A")
+                status = attempt.get("status", attempt.get("classification", "N/A"))
+
+                sections.append(
+                    f"| {stream} | {client} | {server} | {syn_frame} "
+                    f"| {syn_ack_frame} | {final_ack_frame} | {status} |"
+                )
 
     # --------------------------------------
     # DNS activity
@@ -751,11 +786,60 @@ def generate_pdf(report_text, capture_path, timestamp, analysis_results):
                 ["Measurement", "Count"],
                 [
                     ["SYN requests", str(handshakes.get("syn_requests", 0))],
-                    ["SYN-ACK responses", str(handshakes.get("syn_ack_responses", 0))]
+                    ["SYN-ACK responses", str(handshakes.get("syn_ack_responses", 0))],
+                    ["Completed handshakes", str(handshakes.get("completed_handshakes", 0))],
+                    ["Incomplete handshakes", str(handshakes.get("incomplete_handshakes", 0))],
+                    ["Unanswered SYN requests", str(handshakes.get("unanswered_syn_requests", 0))]
                 ],
                 [3.0 * inch, 1.5 * inch]
             )
         )
+
+        attempts = handshakes.get("handshake_attempts", [])
+
+        if attempts:
+            story.append(Spacer(1, 6))
+            story.append(
+                Paragraph("Individual Handshake Attempts", table_heading_style)
+            )
+
+            attempt_rows = []
+
+            attempt_cell_style = ParagraphStyle(
+                "HandshakeAttemptCell",
+                parent=body_style,
+                fontSize=7,
+                leading=9,
+                spaceAfter=0
+            )
+
+            for attempt in attempts:
+                stream = attempt.get("tcp_stream", attempt.get("stream", "N/A"))
+                client = attempt.get("client", "N/A")
+                server = attempt.get("server", "N/A")
+                syn_frame = attempt.get("syn_frame", "N/A")
+                syn_ack_frame = attempt.get("syn_ack_frame", "N/A")
+                final_ack_frame = attempt.get("final_ack_frame", "N/A")
+                status = attempt.get("status", attempt.get("classification", "N/A"))
+
+                attempt_rows.append([
+                    Paragraph(escape(str(stream)), attempt_cell_style),
+                    Paragraph(escape(str(client)), attempt_cell_style),
+                    Paragraph(escape(str(server)), attempt_cell_style),
+                    Paragraph(
+                        escape(f"{syn_frame} / {syn_ack_frame} / {final_ack_frame}"),
+                        attempt_cell_style
+                    ),
+                    Paragraph(escape(str(status)), attempt_cell_style)
+                ])
+
+            story.append(
+                make_pdf_table(
+                    ["TCP Stream", "Client", "Server", "SYN / SYN-ACK / ACK Frames", "Status"],
+                    attempt_rows,
+                    [0.65 * inch, 1.15 * inch, 1.15 * inch, 1.45 * inch, 1.4 * inch]
+                )
+            )
 
     # DNS summary
     dns = get_successful_data(
