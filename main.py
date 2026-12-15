@@ -259,7 +259,7 @@ def analyze_tcp_retransmissions(capture_path):
 # ==========================================
 
 def analyze_tcp_handshakes(capture_path):
-    """Analyze TCP SYN and SYN-ACK packets."""
+    """Analyze TCP three-way handshake activity."""
 
     capture_path = Path(capture_path)
 
@@ -271,16 +271,11 @@ def analyze_tcp_handshakes(capture_path):
     command = [
         TSHARK_PATH,
         "-r", str(capture_path),
-
-        # Select TCP packets with the SYN flag
-        "-Y", "tcp.flags.syn == 1",
-
-        # Extract structured information
+        "-Y", "tcp",
         "-T", "fields",
         "-E", "header=y",
         "-E", "separator=,",
         "-E", "quote=d",
-
         "-e", "frame.number",
         "-e", "ip.src",
         "-e", "ip.dst",
@@ -290,7 +285,9 @@ def analyze_tcp_handshakes(capture_path):
         "-e", "tcp.dstport",
         "-e", "tcp.stream",
         "-e", "tcp.flags.syn",
-        "-e", "tcp.flags.ack"
+        "-e", "tcp.flags.ack",
+        "-e", "tcp.seq_raw",
+        "-e", "tcp.ack_raw"
     ]
 
     result = subprocess.run(
@@ -304,45 +301,225 @@ def analyze_tcp_handshakes(capture_path):
             f"TShark handshake analysis error: {result.stderr}"
         )
 
-    syn_packets = list(
+    packets = list(
         csv.DictReader(io.StringIO(result.stdout))
     )
 
-    # Identify connection requests (SYN without ACK)
-    syn_requests = [
-        packet for packet in syn_packets
-        if packet.get("tcp.flags.ack") in ("0", "False", "")
+    # Group packets by TCP stream.
+    streams = {}
+
+    for packet in packets:
+        stream_id = packet.get("tcp.stream")
+
+        if stream_id:
+            streams.setdefault(stream_id, []).append(packet)
+
+    handshake_attempts = []
+
+    # Analyze each TCP stream.
+    for stream_id, stream_packets in streams.items():
+
+        syn_requests = [
+            packet for packet in stream_packets
+            if packet.get("tcp.flags.syn", "").lower() in ("true", "1")
+            and packet.get("tcp.flags.ack", "").lower() in ("false", "0", "")
+        ]
+
+        if not syn_requests:
+            continue
+
+        syn = min(
+            syn_requests,
+            key=lambda packet: int(packet["frame.number"])
+        )
+
+        client_ip = syn.get("ip.src") or syn.get("ipv6.src")
+        server_ip = syn.get("ip.dst") or syn.get("ipv6.dst")
+        client_port = syn.get("tcp.srcport")
+        server_port = syn.get("tcp.dstport")
+
+        try:
+            client_seq = int(syn["tcp.seq_raw"])
+        except (ValueError, TypeError, KeyError):
+            continue
+
+        expected_client_ack = (client_seq + 1) % (2 ** 32)
+
+        # Find a SYN-ACK in the reverse direction that acknowledges the SYN.
+        matching_syn_acks = []
+
+        for packet in stream_packets:
+
+            is_syn = packet.get("tcp.flags.syn", "").lower() in ("true", "1")
+            is_ack = packet.get("tcp.flags.ack", "").lower() in ("true", "1")
+
+            packet_src = packet.get("ip.src") or packet.get("ipv6.src")
+            packet_dst = packet.get("ip.dst") or packet.get("ipv6.dst")
+
+            reverse_direction = (
+                packet_src == server_ip
+                and packet_dst == client_ip
+                and packet.get("tcp.srcport") == server_port
+                and packet.get("tcp.dstport") == client_port
+            )
+
+            if not (is_syn and is_ack and reverse_direction):
+                continue
+
+            if int(packet["frame.number"]) <= int(syn["frame.number"]):
+                continue
+
+            try:
+                acknowledged_sequence = int(packet["tcp.ack_raw"])
+            except (ValueError, TypeError, KeyError):
+                continue
+
+            if acknowledged_sequence == expected_client_ack:
+                matching_syn_acks.append(packet)
+
+        if not matching_syn_acks:
+            handshake_attempts.append({
+                "tcp_stream": stream_id,
+                "client": f"{client_ip}:{client_port}",
+                "server": f"{server_ip}:{server_port}",
+                "syn_frame": syn["frame.number"],
+                "status": "SYN sent; SYN-ACK not observed"
+            })
+            continue
+
+        syn_ack = min(
+            matching_syn_acks,
+            key=lambda packet: int(packet["frame.number"])
+        )
+
+        try:
+            server_seq = int(syn_ack["tcp.seq_raw"])
+        except (ValueError, TypeError, KeyError):
+            continue
+
+        expected_server_ack = (server_seq + 1) % (2 ** 32)
+        syn_ack_frame = int(syn_ack["frame.number"])
+
+        # Find the final ACK in the original direction.
+        final_ack = None
+
+        for packet in stream_packets:
+
+            frame_number = int(packet["frame.number"])
+
+            is_ack = packet.get("tcp.flags.ack", "").lower() in ("true", "1")
+            is_syn = packet.get("tcp.flags.syn", "").lower() in ("true", "1")
+
+            packet_src = packet.get("ip.src") or packet.get("ipv6.src")
+            packet_dst = packet.get("ip.dst") or packet.get("ipv6.dst")
+
+            original_direction = (
+                packet_src == client_ip
+                and packet_dst == server_ip
+                and packet.get("tcp.srcport") == client_port
+                and packet.get("tcp.dstport") == server_port
+            )
+
+            if (
+                frame_number <= syn_ack_frame
+                or not is_ack
+                or is_syn
+                or not original_direction
+            ):
+                continue
+
+            try:
+                sequence_number = int(packet["tcp.seq_raw"])
+                acknowledgment_number = int(packet["tcp.ack_raw"])
+            except (ValueError, TypeError, KeyError):
+                continue
+
+            if (
+                sequence_number == expected_client_ack
+                and acknowledgment_number == expected_server_ack
+            ):
+                final_ack = packet
+                break
+
+        if final_ack:
+            status = "Complete three-way handshake observed"
+            final_ack_frame = final_ack["frame.number"]
+        else:
+            status = "SYN-ACK observed; final ACK not confirmed"
+            final_ack_frame = None
+
+        handshake_attempts.append({
+            "tcp_stream": stream_id,
+            "client": f"{client_ip}:{client_port}",
+            "server": f"{server_ip}:{server_port}",
+            "syn_frame": syn["frame.number"],
+            "syn_ack_frame": syn_ack["frame.number"],
+            "final_ack_frame": final_ack_frame,
+            "status": status
+        })
+
+    # Calculate summary statistics.
+    completed = [
+        attempt for attempt in handshake_attempts
+        if attempt["status"] == "Complete three-way handshake observed"
     ]
 
-    # Identify server responses (SYN and ACK)
-    syn_ack_packets = [
-        packet for packet in syn_packets
-        if packet.get("tcp.flags.ack") in ("1", "True")
+    unanswered = [
+        attempt for attempt in handshake_attempts
+        if attempt["status"] == "SYN sent; SYN-ACK not observed"
     ]
 
-    print("\nTCP Handshake Analysis")
+    incomplete = [
+        attempt for attempt in handshake_attempts
+        if attempt["status"] == "SYN-ACK observed; final ACK not confirmed"
+    ]
+
+    syn_request_count = sum(
+        packet.get("tcp.flags.syn", "").lower() in ("true", "1")
+        and packet.get("tcp.flags.ack", "").lower() in ("false", "0", "")
+        for packet in packets
+    )
+
+    syn_ack_count = sum(
+        packet.get("tcp.flags.syn", "").lower() in ("true", "1")
+        and packet.get("tcp.flags.ack", "").lower() in ("true", "1")
+        for packet in packets
+    )
+
+    print()
+    print("TCP Handshake Analysis")
     print("----------------------")
+    print(f"SYN requests: {syn_request_count}")
+    print(f"SYN-ACK responses: {syn_ack_count}")
+    print(f"Complete handshakes: {len(completed)}")
+    print(f"Incomplete handshakes: {len(incomplete)}")
+    print(f"Unanswered SYN requests: {len(unanswered)}")
 
-    print(f"SYN requests: {len(syn_requests)}")
-    print(f"SYN-ACK responses: {len(syn_ack_packets)}")
+    print()
+    print("Handshake Details:")
 
-    print("\nSYN Request Details:")
+    for attempt in handshake_attempts:
+        print()
+        print(f"TCP Stream: {attempt['tcp_stream']}")
+        print(f"Client: {attempt['client']}")
+        print(f"Server: {attempt['server']}")
+        print(f"Status: {attempt['status']}")
 
-    for packet in syn_requests:
-        print(packet)
-
-    print("\nSYN-ACK Response Details:")
-
-    for packet in syn_ack_packets:
-        print(packet)
+        if attempt.get("final_ack_frame"):
+            print(f"Final ACK frame: {attempt['final_ack_frame']}")
 
     return {
-        "syn_requests": len(syn_requests),
-        "syn_ack_responses": len(syn_ack_packets),
-        "syn_packets": syn_packets
+        "syn_requests": syn_request_count,
+        "syn_ack_responses": syn_ack_count,
+        "syn_packets": [
+            packet for packet in packets
+            if packet.get("tcp.flags.syn", "").lower() in ("true", "1")
+        ],
+        "completed_handshakes": len(completed),
+        "incomplete_handshakes": len(incomplete),
+        "unanswered_syn_requests": len(unanswered),
+        "handshake_attempts": handshake_attempts
     }
-
-
 
 
 # ==========================================

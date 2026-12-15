@@ -256,6 +256,7 @@ def run_agent(user_request, capture_path):
 
     available_functions = build_available_functions(capture_path)
 
+    analysis_results = {}
     
     instructions = """
     You are an AI network analysis assistant.
@@ -344,6 +345,8 @@ def run_agent(user_request, capture_path):
     DNS analysis tool was successfully executed.
     - If DNS analysis was not requested or performed,
     state that DNS-specific analysis was not performed.
+    - Never imply that DNS activity was absent when
+    the DNS analysis tool was not executed.
     - Do not confuse protocol distribution with a
     complete DNS investigation.
 
@@ -351,6 +354,10 @@ def run_agent(user_request, capture_path):
     - A result of zero means no retransmissions were
     identified by the analysis.
     - Do not claim that packet loss was impossible.
+    - Do not infer overall connection stability from
+    the absence of detected retransmissions.
+    - Do not state that packet loss was or was not detected
+    unless a dedicated packet-loss analysis was performed.
 
     IP ACTIVITY:
     - Describe traffic as bidirectional when both
@@ -408,7 +415,8 @@ def run_agent(user_request, capture_path):
             try:
                 report_files = generate_reports(
                     report_text,
-                    capture_path
+                    capture_path,
+                    analysis_results
                 )
 
                 print("\nInvestigation reports generated successfully!")
@@ -434,7 +442,7 @@ def run_agent(user_request, capture_path):
 
             if function is None:
 
-                result = {
+                tool_result = {
                     "status": "error",
                     "error": "Unknown tool requested."
                 }
@@ -481,6 +489,8 @@ def run_agent(user_request, capture_path):
 
                     print("Tool execution failed.")
                     print("Reason:", error)
+
+            analysis_results[call.name] = tool_result
 
             tool_outputs.append({
                 "type": "function_call_output",
