@@ -158,8 +158,78 @@ tools = [
 ]
 
 
+
+
 # ==========================================
-# 4. ERROR REPORTING
+# 4. TOOL RESULT VALIDATION
+# ==========================================
+
+TOOL_REQUIRED_FIELDS = {
+    "analyze_dns": [
+        "dns_packets",
+        "queries",
+        "responses",
+        "domains"
+    ],
+    "analyze_retransmissions": [
+        "retransmission_count",
+        "packets"
+    ],
+    "analyze_handshakes": [
+        "syn_requests",
+        "syn_ack_responses",
+        "syn_packets"
+    ],
+    "analyze_conversations": None,
+    "analyze_protocols": [
+        "total_packets",
+        "protocol_counts",
+        "protocol_percentages"
+    ],
+    "analyze_ip_activity": [
+        "total_packets",
+        "unique_ip_addresses",
+        "ip_activity"
+    ]
+}
+
+
+def validate_tool_result(tool_name, result):
+    """Check whether an analysis tool returned its expected structure."""
+
+    # Conversation analysis returns a list.
+    if tool_name == "analyze_conversations":
+        if isinstance(result, list):
+            return True, "Valid conversation results."
+
+        return False, "Expected a list of conversations."
+
+    # Other analysis tools should return dictionaries.
+    if not isinstance(result, dict):
+        return False, "Expected a dictionary result."
+
+    required_fields = TOOL_REQUIRED_FIELDS.get(tool_name)
+
+    if required_fields is None:
+        return False, "No validation structure is defined."
+
+    missing_fields = [
+        field for field in required_fields
+        if field not in result
+    ]
+
+    if missing_fields:
+        return False, (
+            "Missing required fields: "
+            + ", ".join(missing_fields)
+        )
+
+    return True, "Result structure is valid."
+
+
+
+# ==========================================
+# 5. ERROR REPORTING
 # ==========================================
 
 def report_api_error(error):
@@ -178,7 +248,7 @@ def report_api_error(error):
 
 
 # ==========================================
-# 5. AI AGENT
+# 6. AI AGENT
 # ==========================================
 
 def run_agent(user_request, capture_path):
@@ -239,6 +309,20 @@ def run_agent(user_request, capture_path):
     Do not include sections for analyses that were
     not performed.
 
+    TOOL RESULT VALIDATION:
+
+    Every tool result includes a status.
+
+    - If status is "success", use the returned data.
+    - If status is "error", do not treat the result as a
+    successful analysis.
+    - If a tool fails, clearly identify which analysis
+    could not be completed.
+    - Do not interpret missing results as zero activity.
+    - Do not describe an investigation as comprehensive
+    if one or more requested analyses failed.
+    - Only include findings from successfully completed tools.
+    
     ACCURACY:
 
     Never invent packet counts, IP addresses,
@@ -279,7 +363,7 @@ def run_agent(user_request, capture_path):
         return
 
     # ======================================
-    # 6. TOOL-CALLING LOOP
+    # 7. TOOL-CALLING LOOP
     # ======================================
 
     for iteration in range(5):
@@ -298,6 +382,7 @@ def run_agent(user_request, capture_path):
         # Preserve the previous response items.
         tool_outputs = list(response.output)
 
+        
         # Execute requested Python functions.
         for call in function_calls:
 
@@ -306,26 +391,61 @@ def run_agent(user_request, capture_path):
             function = available_functions.get(call.name)
 
             if function is None:
+
                 result = {
+                    "status": "error",
                     "error": "Unknown tool requested."
                 }
 
+                print("Tool execution failed.")
+
             else:
+
                 try:
                     result = function()
 
+                    is_valid, validation_message = (
+                        validate_tool_result(call.name, result)
+                    )
+
+                    if is_valid:
+
+                        tool_result = {
+                            "status": "success",
+                            "validation": validation_message,
+                            "data": result
+                        }
+
+                        print("Tool execution successful.")
+                        print("Validation:", validation_message)
+
+                    else:
+
+                        tool_result = {
+                            "status": "error",
+                            "validation": validation_message,
+                            "error": "Tool returned an invalid result."
+                        }
+
+                        print("Tool result validation failed.")
+                        print("Reason:", validation_message)
+
                 except Exception as error:
-                    result = {
+
+                    tool_result = {
+                        "status": "error",
                         "error": str(error)
                     }
 
-            print("Tool execution completed.")
+                    print("Tool execution failed.")
+                    print("Reason:", error)
 
             tool_outputs.append({
                 "type": "function_call_output",
                 "call_id": call.call_id,
-                "output": json.dumps(result)
+                "output": json.dumps(tool_result)
             })
+
 
         # Send tool results back to the AI.
         try:
@@ -348,7 +468,7 @@ def run_agent(user_request, capture_path):
 
 
 # ==========================================
-# 7. MAIN PROGRAM
+# 8. MAIN PROGRAM
 # ==========================================
 
 if __name__ == "__main__":
