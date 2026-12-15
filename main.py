@@ -336,8 +336,90 @@ def analyze_tcp_handshakes(capture_path):
 
 
 
+
 # ==========================================
-# 7. CONVERSATION ANALYSIS
+# 7. PROTOCOL DISTRIBUTION ANALYSIS
+# ==========================================
+
+def analyze_protocol_distribution(capture_path):
+    """Count packets by their most specific dissected protocol."""
+
+    capture_path = Path(capture_path)
+
+    if not capture_path.is_file():
+        raise FileNotFoundError(
+            f"Capture file not found: {capture_path}"
+        )
+
+    command = [
+        TSHARK_PATH,
+        "-r", str(capture_path),
+        "-T", "fields",
+        "-E", "occurrence=f",
+        "-e", "frame.protocols"
+    ]
+
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True
+    )
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"TShark protocol analysis error: {result.stderr}"
+        )
+
+    protocol_counts = Counter()
+
+    # Each output line represents one packet.
+    for line in result.stdout.splitlines():
+
+        protocol_stack = line.strip()
+
+        if not protocol_stack:
+            protocol_counts["unknown"] += 1
+            continue
+
+        # Use the most specific protocol in the stack.
+        protocols = protocol_stack.split(":")
+        protocol = protocols[-1].lower()
+
+        protocol_counts[protocol] += 1
+
+    total_packets = sum(protocol_counts.values())
+
+    percentages = {}
+
+    if total_packets > 0:
+        percentages = {
+            protocol: round((count / total_packets) * 100, 2)
+            for protocol, count in protocol_counts.items()
+        }
+
+    print(f"\nAnalyzing protocols in: {capture_path}")
+    print("\nProtocol Distribution")
+    print("---------------------")
+    print(f"Total packets: {total_packets}")
+
+    for protocol, count in protocol_counts.most_common():
+        percentage = percentages[protocol]
+
+        print(
+            f"{protocol.upper()}: "
+            f"{count} packets ({percentage}%)"
+        )
+
+    return {
+        "total_packets": total_packets,
+        "protocol_counts": dict(protocol_counts),
+        "protocol_percentages": percentages
+    }
+
+
+
+# ==========================================
+# 8. CONVERSATION ANALYSIS
 # ==========================================
 
 def summarize_conversations(capture_path):
@@ -421,7 +503,7 @@ def summarize_conversations(capture_path):
 
 
 # ==========================================
-# 8. MAIN APPLICATION
+# 9. MAIN APPLICATION
 # ==========================================
 
 if __name__ == "__main__":
@@ -461,6 +543,18 @@ if __name__ == "__main__":
         conversation_summary = summarize_conversations(tcp_capture_file)
 
         dns_conversation_summary = summarize_conversations(capture_file)
+
+        # ----------------------------------
+        # PROTOCOL DISTRIBUTION ANALYSIS
+        # ----------------------------------
+
+        dns_protocol_summary = analyze_protocol_distribution(
+            capture_file
+        )
+
+        tcp_protocol_summary = analyze_protocol_distribution(
+            tcp_capture_file
+        )
 
     except (FileNotFoundError, RuntimeError,
             subprocess.CalledProcessError) as error:
