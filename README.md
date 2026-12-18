@@ -154,8 +154,6 @@ In PowerShell, configure your API key for the current terminal session:
 $env:OPENAI_API_KEY = "your-api-key"
 ```
 
-Do not hardcode your API key in the source code or commit it to GitHub.
-
 ## Running the Application
 
 Start the agent from the project directory:
