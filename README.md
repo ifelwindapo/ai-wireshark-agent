@@ -283,6 +283,4 @@ Potential future development includes:
 - Configurable TShark installation paths.
 - Automated testing with a broader range of packet captures.
 
----
-
-*This project was developed as an exploration of Python-based network analysis, AI tool integration, and automated investigation reporting.*
+  
